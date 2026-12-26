@@ -119,6 +119,12 @@ jobs:
           cmake --install $BuildDir --prefix sdk/pkg-geniex
           if ($LASTEXITCODE -ne 0) { throw "cmake install failed: $LASTEXITCODE" }
 
+      - name: Build CLI (Windows ARM64)
+        shell: cmd
+        env:
+          RAW_VERSION: ${{ steps.version.outputs.version }}
+        run: bazelisk build //cli:artifact --//sdk:sdk_type=local "--define=VERSION=%RAW_VERSION%"
+
       - name: Save ccache
         if: steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -126,9 +132,10 @@ jobs:
           path: ${{ github.workspace }}/.ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
-      - name: Upload SDK artifact
+      - name: Upload CLI + SDK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: sdk-windows-arm64-dory2
-          path: sdk/pkg-geniex/
+          name: cli-windows-arm64-dory2
+          path: bazel-bin/cli/artifact.zip
           retention-days: 3
+
