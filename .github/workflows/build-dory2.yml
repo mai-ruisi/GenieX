@@ -1,0 +1,121 @@
+name: Build Dory 2.0 (Windows ARM64)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build-windows-arm64:
+    name: windows-arm64 (llama.cpp only)
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    env:
+      BUILD_DIR: sdk/b
+      PRESET: arm64-windows-snapdragon-release
+
+    steps:
+      - name: Configure Windows Git
+        shell: cmd
+        run: |
+          echo C:\Program Files\Git\bin>>%GITHUB_PATH%
+          git config --global core.longpaths true
+          git config --global core.protectNTFS false
+          git config --global core.fscache true
+          git config --global core.preloadindex true
+
+      - name: Rewrite SSH submodule URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Detect build version
+        id: version
+        uses: ./.github/actions/version
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-dory2-win-arm64-${{ github.sha }}
+          restore-keys: ccache-dory2-win-arm64-
+
+      - name: Restore cargo target
+        uses: actions/cache@v6
+        with:
+          path: |
+            sdk/model-manager/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-dory2-win-arm64-${{ hashFiles('sdk/model-manager/Cargo.lock', 'sdk/model-manager/**/Cargo.toml', 'sdk/model-manager/src/**/*.rs') }}
+
+      - name: Install and configure ccache
+        shell: powershell
+        run: |
+          if (-not (Get-Command ccache -ErrorAction SilentlyContinue)) {
+            choco install ccache --no-progress -y
+          }
+          $env:CCACHE_DIR = "${{ github.workspace }}/.ccache"
+          Add-Content $env:GITHUB_ENV "CCACHE_DIR=$env:CCACHE_DIR"
+          Add-Content $env:GITHUB_ENV "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
+          ccache --max-size=5G
+
+      - name: Setup Snapdragon SDKs
+        uses: ./.github/actions/setup-snapdragon-sdks
+
+      - name: Setup VS toolchain
+        uses: ./.github/actions/setup-vcvars
+
+      - name: Build SDK (Windows ARM64)
+        shell: powershell
+        env:
+          GENIEX_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $BuildDir = $env:BUILD_DIR
+
+          $envDump = cmd /c "`"$env:VCVARS_BAT`" $env:VCVARS_ARGS && set"
+          foreach ($line in $envDump) {
+            if ($line -match "^(.+?)=(.*)$") {
+              [Environment]::SetEnvironmentVariable($matches[1], $matches[2], "Process")
+            }
+          }
+          $env:PATH = "$env:LLVM_BIN;$env:PATH"
+
+          cmake -S sdk --preset $env:PRESET -B $BuildDir --log-level=VERBOSE `
+            "-DGENIEX_VERSION=$env:GENIEX_VERSION" `
+            "-DGGML_HEXAGON_HTP_CERT=" `
+            -DGENIEX_PLUGIN_LLAMA_CPP=ON `
+            -DGENIEX_PLUGIN_QAIRT=OFF `
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed: $LASTEXITCODE" }
+
+          cmake --build $BuildDir -j $([Environment]::ProcessorCount)
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build failed: $LASTEXITCODE" }
+
+          cmake --install $BuildDir --prefix sdk/pkg-geniex
+          if ($LASTEXITCODE -ne 0) { throw "cmake install failed: $LASTEXITCODE" }
+
+      - name: Save ccache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Upload SDK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdk-windows-arm64-dory2
+          path: sdk/pkg-geniex/
+          retention-days: 3
