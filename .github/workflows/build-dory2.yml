@@ -36,20 +36,18 @@ jobs:
           fetch-depth: 1
           submodules: recursive
 
-      - name: Apply llama.cpp PR #32766 (Dory 2.0)
+      - name: Switch llama.cpp to PR #32766 (Dory 2.0)
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://github.com/ggml-org/llama.cpp/pull/32766.patch -o /tmp/dory2.patch
           cd third-party/llama.cpp
-          if git apply --whitespace=nowarn /tmp/dory2.patch; then
-            echo "PR #32766 applied cleanly!"
-          else
-            echo "Patch had conflicts. Printing reject details:"
-            git apply --reject --whitespace=nowarn /tmp/dory2.patch || true
-            find . -name "*.rej" -exec head -n 100 {} +
-            exit 1
-          fi
+          echo "=== Current llama.cpp remote & commits ==="
+          git remote -v
+          git log -5 --oneline
+          echo "=== Fetching PR #32766 ==="
+          git fetch --depth 1 https://github.com/ggml-org/llama.cpp.git pull/32766/head:dory2
+          git checkout dory2
+          git log -1 --oneline
 
       - name: Detect build version
         id: version
